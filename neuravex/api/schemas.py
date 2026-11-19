@@ -52,7 +52,7 @@ class FrameStateSchema(BaseModel):
 
 class HealthResponse(BaseModel):
     status: str = "ok"
-    version: str = "0.3.0"
+    version: str = "0.4.0"
     device: str = "cpu"
     ready: bool = True
 

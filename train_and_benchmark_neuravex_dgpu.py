@@ -45,9 +45,8 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ML_NEURAVEX_DIR = os.path.join(BASE_DIR, "ml_neuravex")
-if ML_NEURAVEX_DIR not in sys.path:
-    sys.path.insert(0, ML_NEURAVEX_DIR)
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
 
 from neuravex import (
     build_neuravex,
@@ -72,7 +71,10 @@ OUTPUT_DIR = os.path.join(BASE_DIR, "benchmark_runs", "industry_report")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 VIS_DIR = os.path.join(OUTPUT_DIR, "visualizations")
 os.makedirs(VIS_DIR, exist_ok=True)
-ARTIFACT_DIR = r"C:\Users\elang\.gemini\antigravity-ide\brain\58aeb23f-629e-4cc6-9dc3-72feabba9ded"
+ARTIFACT_DIR = os.environ.get(
+    "NEURAVEX_ARTIFACT_DIR",
+    os.path.join(BASE_DIR, "benchmark_runs", "artifacts"),
+)
 os.makedirs(ARTIFACT_DIR, exist_ok=True)
 
 # -------------------------------------------------------------

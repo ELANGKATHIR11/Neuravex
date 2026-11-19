@@ -12,7 +12,6 @@ RULES ENFORCED:
 """
 
 import os
-os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 import cv2
 import json
 import math
@@ -183,29 +182,58 @@ class PrecisionPerceptionPipeline:
         model_size: str = "nano",
         num_classes: int = 80,
         class_names: Optional[List[str]] = None,
+        model: Optional[Any] = None,
+        use_amp: bool = True,
+        deploy_fuse: bool = True,
     ):
         self.device = torch.device(device or ("cuda:0" if torch.cuda.is_available() else "cpu"))
         self.conf_thresh = conf_thresh
-        self.num_classes = num_classes
         self.class_names = class_names
+        self.use_amp = bool(use_amp and self.device.type == "cuda")
 
-        # Build Neuravex model — NO external detector
-        self.model = build_neuravex(size=model_size, num_classes=num_classes).to(self.device)
+        if model is not None:
+            self.model = model.to(self.device)
+            self.num_classes = getattr(model, "num_classes", num_classes)
+        else:
+            self.num_classes = num_classes
+            # Build Neuravex model — NO external detector
+            self.model = build_neuravex(size=model_size, num_classes=num_classes).to(self.device)
 
-        # Load weights if available
-        if weights_path and os.path.exists(weights_path):
-            ckpt = torch.load(weights_path, map_location=self.device, weights_only=False)
-            state = ckpt.get("model_state_dict", ckpt)
-            self.model.load_state_dict(state, strict=False)
+            # Load weights if available
+            if weights_path and os.path.exists(weights_path):
+                ckpt = torch.load(weights_path, map_location=self.device, weights_only=False)
+                state = ckpt.get("model_state_dict", ckpt)
+                self.model.load_state_dict(state, strict=False)
 
         self.model.eval()
+        if deploy_fuse and hasattr(self.model, "switch_to_deploy"):
+            self.model.switch_to_deploy()
+
+    def process(self, *args, **kwargs):
+        """Alias for analyze()."""
+        return self.analyze(*args, **kwargs)
+
+    @torch.inference_mode()
+    def analyze_batch(
+        self,
+        images: List[Union[str, np.ndarray]],
+        intrinsics_list: Optional[List[Optional[CameraIntrinsics]]] = None,
+        input_size: int = 640,
+        tasks: Optional[Tuple[str, ...]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Run production inference across a list of images."""
+        results: List[Dict[str, Any]] = []
+        for idx, img in enumerate(images):
+            intr = intrinsics_list[idx] if intrinsics_list and idx < len(intrinsics_list) else None
+            results.append(self.analyze(img, intrinsics=intr, input_size=input_size, tasks=tasks))
+        return results
 
     def _get_class_name(self, class_id: int) -> str:
         if self.class_names and 0 <= class_id < len(self.class_names):
             return self.class_names[class_id]
         return f"class_{class_id}"
 
-    @torch.no_grad()
+    @torch.inference_mode()
     def analyze(
         self,
         image_input: Union[str, np.ndarray],
@@ -213,6 +241,7 @@ class PrecisionPerceptionPipeline:
         output_json_path: Optional[str] = None,
         intrinsics: Optional[CameraIntrinsics] = None,
         input_size: int = 640,
+        tasks: Optional[Tuple[str, ...]] = None,
     ) -> Dict[str, Any]:
         """
         Native Neuravex precision perception.
@@ -270,20 +299,37 @@ class PrecisionPerceptionPipeline:
             / 255.0
         )
 
-        # ---- 4. Forward Pass — ALL tasks via Neuravex ----
-        model_out = self.model(t_img, intrinsics=K_model_dev)
+        # ---- 4. Forward Pass — Task-Selective & AMP-Accelerated via Neuravex ----
+        with torch.amp.autocast(device_type=self.device.type, dtype=torch.float16, enabled=self.use_amp):
+            model_out = self.model(t_img, intrinsics=K_model_dev, tasks=tasks, proto_full_res=False)
 
         # ---- 5. Post-Process Detections (NMS) ----
-        pred_cls = torch.sigmoid(model_out["class_logits"])  # (1, N, C)
-        pred_boxes = model_out["pred_boxes"]                  # (1, N, 4)
-        pred_mask_coeffs = model_out.get("pred_mask_coeffs")  # (1, N, num_proto)
+        pred_cls = torch.sigmoid(model_out["class_logits"].float())  # (1, N, C)
+        pred_boxes = model_out["pred_boxes"].float()                  # (1, N, 4)
+        pred_mask_coeffs = model_out.get("pred_mask_coeffs")          # (1, N, num_proto)
+        if pred_mask_coeffs is not None:
+            pred_mask_coeffs = pred_mask_coeffs.float()
         pred_xyz = model_out.get("pred_xyz")
+        if pred_xyz is not None:
+            pred_xyz = pred_xyz.float()
         pred_lwh = model_out.get("pred_lwh")
+        if pred_lwh is not None:
+            pred_lwh = pred_lwh.float()
         pred_yaw_sc = model_out.get("pred_yaw_sincos")
+        if pred_yaw_sc is not None:
+            pred_yaw_sc = pred_yaw_sc.float()
         depth_map = model_out.get("depth_map")
+        if depth_map is not None:
+            depth_map = depth_map.float()
         depth_conf_map = model_out.get("depth_confidence")
+        if depth_conf_map is not None:
+            depth_conf_map = depth_conf_map.float()
         terrain_elev = model_out.get("terrain_elevation")
+        if terrain_elev is not None:
+            terrain_elev = terrain_elev.float()
         proto_masks = model_out.get("proto_masks")
+        if proto_masks is not None:
+            proto_masks = proto_masks.float()
 
         # Recover yaw from sin/cos
         if pred_yaw_sc is not None:

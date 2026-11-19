@@ -80,9 +80,10 @@ class NativeDEMSurface:
         A = torch.stack([x_m, y_m, torch.ones_like(x_m)], dim=-1)
         # Solve least squares
         sol = torch.linalg.lstsq(A, z_vals.unsqueeze(-1)).solution.squeeze()
-        normal = torch.tensor([sol[0], sol[1], -1.0], device=self.device)
-        normal = normal / torch.norm(normal)
-        d_offset = float(sol[2].item())
+        raw_normal = torch.tensor([sol[0], sol[1], -1.0], device=self.device)
+        norm_val = torch.norm(raw_normal).clamp_min(1e-8)
+        normal = raw_normal / norm_val
+        d_offset = float((sol[2] / norm_val).item())
 
         return normal, d_offset
 

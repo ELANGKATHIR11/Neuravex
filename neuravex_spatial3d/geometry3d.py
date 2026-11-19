@@ -94,17 +94,20 @@ class BoundingBox3D:
         }
 
 
-def compute_lwh_from_pointcloud(points: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, float]:
+def compute_lwh_from_pointcloud(points: torch.Tensor, frame: str = "enu") -> Tuple[torch.Tensor, torch.Tensor, float]:
     """
     Computes (Center, Length-Width-Height, Yaw) from a 3D point cloud cluster (N, 3)
     using Principal Component Analysis (PCA) bounding alignment.
 
     Args:
         points: (N, 3) Tensor of 3D points belonging to an object
+        frame: Coordinate frame convention:
+            - "enu" (default): horizontal ground plane is (X, Y), vertical height is Z
+            - "camera": optical frame from unproject_pixels where horizontal plane is (X, Z) and vertical height is Y
 
     Returns:
         center: (3,) center of bounding box
-        lwh: (3,) (length, width, height) in meters
+        lwh: (3,) (length, width, height) in meters with length >= width
         yaw: heading angle in radians
     """
     if points.shape[0] < 3:
@@ -114,8 +117,17 @@ def compute_lwh_from_pointcloud(points: torch.Tensor) -> Tuple[torch.Tensor, tor
     center = points.mean(dim=0)
     centered = points - center
 
-    # 2D PCA on ground plane (X, Y)
-    cov_2d = torch.matmul(centered[:, :2].T, centered[:, :2]) / (points.shape[0] - 1)
+    if frame == "camera":
+        horiz_idx = (0, 2)
+        vert_idx = 1
+    else:
+        horiz_idx = (0, 1)
+        vert_idx = 2
+
+    horiz = centered[:, list(horiz_idx)]
+
+    # 2D PCA on horizontal ground plane
+    cov_2d = torch.matmul(horiz.T, horiz) / (points.shape[0] - 1)
     eigenvalues, eigenvectors = torch.linalg.eigh(cov_2d)
 
     # Primary direction corresponds to largest eigenvalue
@@ -126,17 +138,19 @@ def compute_lwh_from_pointcloud(points: torch.Tensor) -> Tuple[torch.Tensor, tor
     c = math.cos(-yaw)
     s = math.sin(-yaw)
     rot_2d = torch.tensor([[c, -s], [s, c]], dtype=torch.float32, device=points.device)
-    aligned_xy = torch.matmul(centered[:, :2], rot_2d.T)
+    aligned_h = torch.matmul(horiz, rot_2d.T)
 
-    min_xy = aligned_xy.min(dim=0).values
-    max_xy = aligned_xy.max(dim=0).values
-    l = torch.clamp(max_xy[0] - min_xy[0], min=0.05)
-    w = torch.clamp(max_xy[1] - min_xy[1], min=0.05)
+    min_h = aligned_h.min(dim=0).values
+    max_h = aligned_h.max(dim=0).values
+    ext_0 = torch.clamp(max_h[0] - min_h[0], min=0.05)
+    ext_1 = torch.clamp(max_h[1] - min_h[1], min=0.05)
+    l = torch.maximum(ext_0, ext_1)
+    w = torch.minimum(ext_0, ext_1)
 
-    # Height along vertical axis (Z)
-    z_min = centered[:, 2].min()
-    z_max = centered[:, 2].max()
-    h = torch.clamp(z_max - z_min, min=0.05)
+    # Height along vertical axis
+    v_min = centered[:, vert_idx].min()
+    v_max = centered[:, vert_idx].max()
+    h = torch.clamp(v_max - v_min, min=0.05)
 
     lwh = torch.stack([l, w, h])
     return center, lwh, yaw
@@ -165,31 +179,20 @@ def compute_lwh_from_mask_depth(
     d_vals = depth_map[valid]
 
     pts_3d = intrinsics.unproject_pixels(u_idx, v_idx, d_vals)
-    center, lwh, yaw = compute_lwh_from_pointcloud(pts_3d)
+    center, lwh, yaw = compute_lwh_from_pointcloud(pts_3d, frame="camera")
 
     return BoundingBox3D(center=center, size_lwh=lwh, yaw=yaw, device=pts_3d.device)
 
 
 def oriented_iou3d(box_a: BoundingBox3D, box_b: BoundingBox3D) -> float:
     """
-    Calculates 3D Oriented Intersection-over-Union between two 3D bounding boxes.
+    Calculates exact 3D Oriented Intersection-over-Union between two 3D bounding boxes.
     """
-    dist = torch.norm(box_a.center - box_b.center).item()
-    max_diag = 0.5 * (torch.norm(box_a.lwh) + torch.norm(box_b.lwh)).item()
-    if dist > max_diag:
-        return 0.0
-
-    # Approximate 3D IoU using rotated intersection volume
-    vol_a = box_a.volume
-    vol_b = box_b.volume
-
-    min_lwh = torch.minimum(box_a.lwh, box_b.lwh)
-    overlap_dist = torch.clamp(0.5 * (box_a.lwh + box_b.lwh) - torch.abs(box_a.center - box_b.center), min=0.0)
-    inter_vol = float((overlap_dist[0] * overlap_dist[1] * overlap_dist[2]).item())
-
-    # Modulate with yaw alignment
-    yaw_diff = abs(math.cos(box_a.yaw - box_b.yaw))
-    inter_vol *= yaw_diff
-
-    union_vol = vol_a + vol_b - inter_vol
-    return max(0.0, min(1.0, inter_vol / max(union_vol, 1e-6)))
+    from neuravex.geometry.oriented_iou3d import oriented_iou_3d
+    c_a = box_a.center.unsqueeze(0).float()
+    l_a = box_a.lwh.unsqueeze(0).float()
+    y_a = torch.tensor([box_a.yaw], dtype=torch.float32, device=c_a.device)
+    c_b = box_b.center.to(c_a.device).unsqueeze(0).float()
+    l_b = box_b.lwh.to(c_a.device).unsqueeze(0).float()
+    y_b = torch.tensor([box_b.yaw], dtype=torch.float32, device=c_a.device)
+    return float(oriented_iou_3d(c_a, l_a, y_a, c_b, l_b, y_b).item())

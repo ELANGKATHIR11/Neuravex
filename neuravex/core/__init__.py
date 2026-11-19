@@ -30,7 +30,7 @@ class CanonicalPrediction:
     yaw: Optional[float] = None                                # Rotation heading in radians
     rotation: Optional[List[List[float]]] = None               # 3x3 SO(3) rotation matrix
     terrain_elevation: Optional[float] = None                  # Metric ground elevation
-    uncertainty: Optional[Dict[str, float]] = None             # {"sigma_xyz": ..., "sigma_lwh": ...}
+    uncertainty: Optional[Dict[str, Any]] = None               # {"sigma_xyz": ..., "sigma_lwh": ...}
     track_state: Optional[Dict[str, Any]] = None               # {"track_id": int, "velocity": [...], "age": int}
     ood_score: Optional[float] = None                          # Free energy out-of-distribution score
 
@@ -114,9 +114,21 @@ class ObjectState:
 
         unc = {}
         if self.xyz_uncertainty is not None:
+            unc["sigma_xyz"] = self.xyz_uncertainty
             unc["xyz_sigma"] = self.xyz_uncertainty
         if self.lwh_uncertainty is not None:
+            unc["sigma_lwh"] = self.lwh_uncertainty
             unc["lwh_sigma"] = self.lwh_uncertainty
+
+        rot = None
+        if self.yaw is not None:
+            c = float(np.cos(self.yaw))
+            s = float(np.sin(self.yaw))
+            rot = [
+                [c, -s, 0.0],
+                [s,  c, 0.0],
+                [0.0, 0.0, 1.0],
+            ]
 
         trk = None
         if self.track_id is not None:
@@ -140,7 +152,7 @@ class ObjectState:
             xyz=self.xyz,
             lwh=self.lwh,
             yaw=self.yaw,
-            rotation=None,
+            rotation=rot,
             terrain_elevation=self.terrain_elevation,
             uncertainty=unc if unc else None,
             track_state=trk,

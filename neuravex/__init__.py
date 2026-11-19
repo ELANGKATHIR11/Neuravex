@@ -53,11 +53,11 @@ def __getattr__(name):
         "box_diou": (".geometry.box_ops", "box_diou"),
         "calculate_box_overlap_score": (".geometry.box_ops", "calculate_box_overlap_score"),
         # Losses
-        "RelativePoseEstimator": (".losses.photometric", "RelativePoseEstimator"),
-        "ViewSynthesisWarp": (".losses.photometric", "ViewSynthesisWarp"),
-        "PhotometricReconstructionLoss": (".losses.photometric", "PhotometricReconstructionLoss"),
-        "PhysicsConstraintReward": (".losses.physics_rl", "PhysicsConstraintReward"),
-        "PhysicsTestTimeSelfCorrector": (".losses.physics_rl", "PhysicsTestTimeSelfCorrector"),
+        "RelativePoseEstimator": (".loss.photometric", "RelativePoseEstimator"),
+        "ViewSynthesisWarp": (".loss.photometric", "ViewSynthesisWarp"),
+        "PhotometricReconstructionLoss": (".loss.photometric", "PhotometricReconstructionLoss"),
+        "PhysicsConstraintReward": (".loss.physics_rl", "PhysicsConstraintReward"),
+        "PhysicsTestTimeSelfCorrector": (".loss.physics_rl", "PhysicsTestTimeSelfCorrector"),
         # Specialization
         "DatasetAnalyzer": (".specialization", "DatasetAnalyzer"),
         "ArchitectureGenerator": (".specialization", "ArchitectureGenerator"),

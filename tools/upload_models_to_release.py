@@ -9,10 +9,11 @@ import requests
 import sys
 
 def main():
-    config_path = r"C:\Users\elang\.gemini\config\mcp_config.json"
-    with open(config_path, "r", encoding="utf-8") as f:
-        cfg = json.load(f)
-    token = cfg["mcpServers"]["github"]["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"]
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GITHUB_PERSONAL_ACCESS_TOKEN")
+    if not token:
+        raise RuntimeError(
+            "Missing GitHub token. Set GITHUB_TOKEN or GITHUB_PERSONAL_ACCESS_TOKEN in the environment."
+        )
 
     repo = "ELANGKATHIR11/Neuravex"
     tag = "v0.4.0"
@@ -69,7 +70,7 @@ All weights are trained and validated across 4,497 individual images on dedicate
     print(f"Existing assets in release: {list(existing_assets.keys())}")
 
     # 2. Checkpoints to upload
-    base_dir = r"C:\Users\elang\Downloads\neuravex-cv"
+    base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     ckpt_dir = os.path.join(base_dir, "benchmark_runs", "family_comparison", "checkpoints")
     dgpu_path = os.path.join(base_dir, "benchmark_runs", "industry_report", "neuravex_dgpu_trained.pt")
 

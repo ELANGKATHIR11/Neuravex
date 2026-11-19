@@ -33,9 +33,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ML_NEURAVEX_DIR = os.path.join(BASE_DIR, "ml_neuravex")
-if ML_NEURAVEX_DIR not in sys.path:
-    sys.path.insert(0, ML_NEURAVEX_DIR)
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 

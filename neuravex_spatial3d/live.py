@@ -12,6 +12,7 @@ import time
 import math
 from typing import Dict, Any, List, Optional, Tuple, Union, Generator
 import torch
+import torch.nn.functional as F
 import numpy as np
 import cv2
 
@@ -141,6 +142,7 @@ class LiveVideoPipeline:
         boxes_3d: List[BoundingBox3D] = []
         dem_surface: Optional[NativeDEMSurface] = None
         seg_masks_list: List[np.ndarray] = []
+        has_depth = False
 
         if self.model is not None:
             with torch.no_grad():
@@ -181,10 +183,14 @@ class LiveVideoPipeline:
                     # Optional per-instance mask assembly
                     mask_i = None
                     if proto_masks is not None and mask_coeffs is not None and i < mask_coeffs.shape[1]:
-                        coeffs_i = mask_coeffs[0, i:i+1] # (1, 32)
-                        p_flat = proto_masks[0].flatten(1) # (32, H*W)
-                        m_logits = torch.matmul(coeffs_i, p_flat).view(target_size[1], target_size[0])
-                        mask_i = (torch.sigmoid(m_logits) > 0.5)
+                        Hp, Wp = proto_masks.shape[-2:]
+                        coeffs_i = mask_coeffs[0, i:i+1] # (1, C)
+                        p_flat = proto_masks[0].flatten(1) # (C, Hp*Wp)
+                        m_logits = torch.matmul(coeffs_i, p_flat).view(1, 1, Hp, Wp)
+                        out_hw = tuple(depth_map_2d.shape[-2:]) if depth_map_2d is not None else (target_size[1], target_size[0])
+                        if (Hp, Wp) != out_hw:
+                            m_logits = F.interpolate(m_logits, size=out_hw, mode="bilinear", align_corners=False)
+                        mask_i = (torch.sigmoid(m_logits[0, 0]) > 0.5)
 
                     # True 3D Geometry: from model 3D heads or calibrated mask unprojection
                     b3d = None
@@ -354,7 +360,8 @@ class LiveVideoPipeline:
         cv2.rectangle(vis, (0, 0), (w, 40), (20, 20, 20), -1)
         cv2.putText(vis, header_text, (15, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 255), 2)
 
-        # 2. Render each 3D entity with persistent ID and physical (L, W, H)
+        # 2. Render each 3D entity with persistent ID and physical (L, W, H) via camera projection
+        cam_vis = self.camera.scale(w / max(self.camera.width, 1), h / max(self.camera.height, 1))
         for i, b in enumerate(result.get("boxes_3d", [])):
             tid = b["track_id"]
             name = b["class_name"]
@@ -363,21 +370,27 @@ class LiveVideoPipeline:
             lwh = b["lwh"]
             vol = b["volume_m3"]
 
-            # Position synthetic/projected box on screen
-            cx = int(w * 0.2 + (i % 4) * (w * 0.2))
-            cy = int(h * 0.4 + (i // 4) * (h * 0.2))
-            bw, bh = int(120), int(90)
+            # Project 3D center and approximate apparent width/height into image plane
+            pt_t = torch.tensor([xyz], dtype=torch.float32, device=cam_vis.device)
+            u_proj, v_proj, z_proj = cam_vis.project_points(pt_t)
+            z_safe = max(float(z_proj[0].item()), 0.1)
+            cx = int(max(40, min(w - 40, float(u_proj[0].item()))))
+            cy = int(max(60, min(h - 40, float(v_proj[0].item()))))
+            bw = int(max(32, min(w // 2, abs(lwh[0] * cam_vis.fx / z_safe))))
+            bh = int(max(32, min(h // 2, abs(lwh[2] * cam_vis.fy / z_safe))))
 
             # 2D Bounding Box
-            cv2.rectangle(vis, (cx - bw//2, cy - bh//2), (cx + bw//2, cy + bh//2), (0, 255, 0), 2)
+            x1, y1 = max(0, cx - bw // 2), max(42, cy - bh // 2)
+            x2, y2 = min(w - 1, cx + bw // 2), min(h - 1, cy + bh // 2)
+            cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 255, 0), 2)
 
             # Persistent ID & Physical Dimensions (L, W, H)
             label_id = f"ID:{tid} {name} ({score:.2f})"
             label_dims = f"L:{lwh[0]:.2f}m W:{lwh[1]:.2f}m H:{lwh[2]:.2f}m (Vol:{vol:.2f}m3)"
             label_pos = f"XYZ:({xyz[0]:+.1f}, {xyz[1]:+.1f}, {xyz[2]:.1f}m)"
 
-            cv2.putText(vis, label_id, (cx - bw//2, cy - bh//2 - 25), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
-            cv2.putText(vis, label_dims, (cx - bw//2, cy - bh//2 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 0), 1)
-            cv2.putText(vis, label_pos, (cx - bw//2, cy + bh//2 + 15), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 200, 255), 1)
+            cv2.putText(vis, label_id, (x1, max(55, y1 - 22)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+            cv2.putText(vis, label_dims, (x1, max(70, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 0), 1)
+            cv2.putText(vis, label_pos, (x1, min(h - 8, y2 + 15)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 200, 255), 1)
 
         return vis

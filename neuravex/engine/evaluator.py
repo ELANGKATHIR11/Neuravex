@@ -267,12 +267,235 @@ class NeuravexInferencePostProcessor:
 
         return processed_outputs
 
+def _calculate_map_metrics_numpy(
+    pred_boxes_list,
+    pred_scores_list,
+    pred_labels_list,
+    gt_boxes_list,
+    gt_labels_list,
+    iou_thresholds=None,
+    cat_ids=None,
+):
+    """
+    Pure-NumPy standards-compliant 101-point interpolated COCO AP/AR evaluator
+    used when pycocotools is not installed.
+    """
+    if iou_thresholds is None:
+        iou_thrs = np.linspace(0.50, 0.95, 10)
+    else:
+        iou_thrs = np.asarray(iou_thresholds, dtype=np.float64)
+    rec_thrs = np.linspace(0.0, 1.0, 101)
+
+    empty_result = {
+        "mAP50": 0.0,
+        "mAP75": 0.0,
+        "mAP50:95": 0.0,
+        "APs": 0.0,
+        "APm": 0.0,
+        "APl": 0.0,
+        "AR1": 0.0,
+        "AR10": 0.0,
+        "AR100": 0.0,
+    }
+
+    def _to_np(arr):
+        if isinstance(arr, torch.Tensor):
+            return arr.detach().cpu().numpy()
+        return np.asarray(arr)
+
+    def _box_iou_np(boxes_a, boxes_b):
+        # boxes_a: (N, 4), boxes_b: (M, 4) in xyxy
+        lt = np.maximum(boxes_a[:, None, :2], boxes_b[None, :, :2])
+        rb = np.minimum(boxes_a[:, None, 2:], boxes_b[None, :, 2:])
+        wh = np.maximum(0.0, rb - lt)
+        inter = wh[:, :, 0] * wh[:, :, 1]
+        area_a = np.maximum(0.0, boxes_a[:, 2] - boxes_a[:, 0]) * np.maximum(0.0, boxes_a[:, 3] - boxes_a[:, 1])
+        area_b = np.maximum(0.0, boxes_b[:, 2] - boxes_b[:, 0]) * np.maximum(0.0, boxes_b[:, 3] - boxes_b[:, 1])
+        union = area_a[:, None] + area_b[None, :] - inter
+        return np.where(union > 0.0, inter / np.maximum(union, 1e-12), 0.0)
+
+    num_images = len(gt_boxes_list)
+    gt_per_img_cat = {}
+    dt_per_img_cat = {}
+    found_cats = set()
+    total_gt = 0
+    total_dt = 0
+
+    for img_id in range(num_images):
+        g_boxes = _to_np(gt_boxes_list[img_id]) if len(gt_boxes_list[img_id]) > 0 else np.zeros((0, 4), dtype=np.float64)
+        g_labels = _to_np(gt_labels_list[img_id]) if len(gt_labels_list[img_id]) > 0 else np.zeros((0,), dtype=np.int64)
+        g_labels = g_labels.reshape(-1)
+        for box, lbl in zip(g_boxes, g_labels):
+            cid = int(lbl)
+            found_cats.add(cid)
+            x1, y1, x2, y2 = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+            area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+            gt_per_img_cat.setdefault((img_id, cid), []).append((np.array([x1, y1, x2, y2], dtype=np.float64), area))
+            total_gt += 1
+
+        if img_id < len(pred_boxes_list) and len(pred_boxes_list[img_id]) > 0:
+            p_boxes = _to_np(pred_boxes_list[img_id])
+            p_scores = _to_np(pred_scores_list[img_id]).reshape(-1)
+            p_labels = _to_np(pred_labels_list[img_id]).reshape(-1)
+            for box, sc, lbl in zip(p_boxes, p_scores, p_labels):
+                cid = int(lbl)
+                found_cats.add(cid)
+                x1, y1, x2, y2 = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+                area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+                dt_per_img_cat.setdefault((img_id, cid), []).append((np.array([x1, y1, x2, y2], dtype=np.float64), float(sc), area))
+                total_dt += 1
+
+    if total_gt == 0 or total_dt == 0:
+        return empty_result
+
+    all_categories = sorted(list(set(cat_ids))) if cat_ids is not None else sorted(list(found_cats))
+    area_ranges = {
+        "all": (0.0, 1e10),
+        "small": (0.0, 32.0 ** 2),
+        "medium": (32.0 ** 2, 96.0 ** 2),
+        "large": (96.0 ** 2, 1e10),
+    }
+
+    def _eval_area_maxdet(area_rng, max_det):
+        a_min, a_max = area_rng
+        T = len(iou_thrs)
+        K = len(all_categories)
+        R = len(rec_thrs)
+        precision = -np.ones((T, R, K), dtype=np.float64)
+        recall = -np.ones((T, K), dtype=np.float64)
+
+        for k_idx, cid in enumerate(all_categories):
+            dt_scores_all = []
+            dt_matches_all = [[] for _ in range(T)]
+            dt_ignores_all = [[] for _ in range(T)]
+            npig = 0
+
+            for img_id in range(num_images):
+                gts = gt_per_img_cat.get((img_id, cid), [])
+                dts = dt_per_img_cat.get((img_id, cid), [])
+                if not gts and not dts:
+                    continue
+
+                gt_ignore = np.array([not (a_min <= a < a_max) for _, a in gts], dtype=bool)
+                gt_order = np.argsort(gt_ignore.astype(np.int32), kind="mergesort")
+                gts = [gts[i] for i in gt_order]
+                gt_ignore = gt_ignore[gt_order]
+                npig += int(np.sum(~gt_ignore))
+
+                dts_sorted = sorted(dts, key=lambda x: x[1], reverse=True)[:max_det]
+                if not dts_sorted:
+                    continue
+
+                dt_boxes = np.stack([d[0] for d in dts_sorted], axis=0)
+                dt_scores = np.array([d[1] for d in dts_sorted], dtype=np.float64)
+                dt_areas = np.array([d[2] for d in dts_sorted], dtype=np.float64)
+                dt_scores_all.append(dt_scores)
+
+                if gts:
+                    gt_boxes = np.stack([g[0] for g in gts], axis=0)
+                    ious = _box_iou_np(dt_boxes, gt_boxes)
+                else:
+                    ious = np.zeros((len(dts_sorted), 0), dtype=np.float64)
+
+                for t_idx, thr in enumerate(iou_thrs):
+                    G = len(gts)
+                    D = len(dts_sorted)
+                    gtm = np.full(G, -1, dtype=np.int64)
+                    dtm = np.full(D, -1, dtype=np.int64)
+                    dt_ig = np.zeros(D, dtype=bool)
+
+                    for d_i in range(D):
+                        best_iou = min(thr, 1.0 - 1e-10)
+                        m = -1
+                        for g_i in range(G):
+                            if gtm[g_i] >= 0:
+                                continue
+                            if m > -1 and not gt_ignore[m] and gt_ignore[g_i]:
+                                break
+                            if ious[d_i, g_i] < best_iou:
+                                continue
+                            best_iou = ious[d_i, g_i]
+                            m = g_i
+                        if m == -1:
+                            if not (a_min <= dt_areas[d_i] < a_max):
+                                dt_ig[d_i] = True
+                            continue
+                        dt_ig[d_i] = gt_ignore[m]
+                        dtm[d_i] = m
+                        gtm[m] = d_i
+
+                    dt_matches_all[t_idx].append(dtm >= 0)
+                    dt_ignores_all[t_idx].append(dt_ig)
+
+            if npig == 0:
+                continue
+            if not dt_scores_all:
+                precision[:, :, k_idx] = 0.0
+                recall[:, k_idx] = 0.0
+                continue
+
+            scores_cat = np.concatenate(dt_scores_all, axis=0)
+            order = np.argsort(-scores_cat, kind="mergesort")
+
+            for t_idx in range(T):
+                dtm_cat = np.concatenate(dt_matches_all[t_idx], axis=0)[order]
+                dtig_cat = np.concatenate(dt_ignores_all[t_idx], axis=0)[order]
+                tps = np.logical_and(dtm_cat, ~dtig_cat)
+                fps = np.logical_and(~dtm_cat, ~dtig_cat)
+                tp_sum = np.cumsum(tps, dtype=np.float64)
+                fp_sum = np.cumsum(fps, dtype=np.float64)
+                rc = tp_sum / float(npig)
+                pr = tp_sum / np.maximum(tp_sum + fp_sum, np.spacing(1))
+
+                recall[t_idx, k_idx] = rc[-1] if len(rc) > 0 else 0.0
+                # Monotonically decreasing precision envelope
+                pr_env = pr.copy()
+                for i in range(len(pr_env) - 1, 0, -1):
+                    if pr_env[i] > pr_env[i - 1]:
+                        pr_env[i - 1] = pr_env[i]
+                inds = np.searchsorted(rc, rec_thrs, side="left")
+                q = np.zeros(R, dtype=np.float64)
+                for ri, pi in enumerate(inds):
+                    if pi < len(pr_env):
+                        q[ri] = pr_env[pi]
+                precision[t_idx, :, k_idx] = q
+
+        return precision, recall
+
+    def _mean_valid(arr):
+        valid = arr[arr > -1]
+        return float(np.mean(valid)) if valid.size > 0 else 0.0
+
+    prec_all, rec_100 = _eval_area_maxdet(area_ranges["all"], 100)
+    prec_s, _ = _eval_area_maxdet(area_ranges["small"], 100)
+    prec_m, _ = _eval_area_maxdet(area_ranges["medium"], 100)
+    prec_l, _ = _eval_area_maxdet(area_ranges["large"], 100)
+    _, rec_1 = _eval_area_maxdet(area_ranges["all"], 1)
+    _, rec_10 = _eval_area_maxdet(area_ranges["all"], 10)
+
+    idx_50 = int(np.argmin(np.abs(iou_thrs - 0.50)))
+    idx_75 = int(np.argmin(np.abs(iou_thrs - 0.75)))
+
+    return {
+        "mAP50:95": _mean_valid(prec_all),
+        "mAP50": _mean_valid(prec_all[idx_50]),
+        "mAP75": _mean_valid(prec_all[idx_75]),
+        "APs": _mean_valid(prec_s),
+        "APm": _mean_valid(prec_m),
+        "APl": _mean_valid(prec_l),
+        "AR1": _mean_valid(rec_1),
+        "AR10": _mean_valid(rec_10),
+        "AR100": _mean_valid(rec_100),
+    }
+
+
 def calculate_map_metrics(pred_boxes_list, pred_scores_list, pred_labels_list,
                           gt_boxes_list, gt_labels_list,
                           iou_thresholds=None,
                           cat_ids=None):
     """
-    Exact, mathematically compliant COCO-standard mAP calculation using official pycocotools.
+    Exact, mathematically compliant COCO-standard mAP calculation using official pycocotools
+    (with a standards-compliant 101-point NumPy fallback when pycocotools is absent).
     Computes:
       - mAP50:95 (AP@[.50:.95], area=all)
       - mAP50 (AP@0.50, area=all)
@@ -283,8 +506,19 @@ def calculate_map_metrics(pred_boxes_list, pred_scores_list, pred_labels_list,
       - AR1, AR10, AR100 (Average Recall)
     Strictly forbids AP = prec * rec heuristics or arbitrary multipliers.
     """
-    from pycocotools.coco import COCO  # type: ignore[import-untyped,import-not-found]
-    from pycocotools.cocoeval import COCOeval  # type: ignore[import-untyped,import-not-found]
+    try:
+        from pycocotools.coco import COCO  # type: ignore[import-untyped,import-not-found]
+        from pycocotools.cocoeval import COCOeval  # type: ignore[import-untyped,import-not-found]
+    except ImportError:
+        return _calculate_map_metrics_numpy(
+            pred_boxes_list,
+            pred_scores_list,
+            pred_labels_list,
+            gt_boxes_list,
+            gt_labels_list,
+            iou_thresholds=iou_thresholds,
+            cat_ids=cat_ids,
+        )
 
     # 1. Discover all categories
     if cat_ids is not None:

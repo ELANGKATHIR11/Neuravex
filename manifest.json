@@ -1,9 +1,9 @@
 {
   "project": "Neuravex",
-  "version": "Neuravex v0.1",
+  "version": "Neuravex v0.4.0",
   "identity": {
-    "name": "Neuravex v0.1",
-    "status": "OFFICIAL NEURAVEX v0.1",
+    "name": "Neuravex v0.4.0",
+    "status": "OFFICIAL NEURAVEX v0.4.0",
     "nature": "Independent computer-vision architecture. Not a YOLO derivative or variant.",
     "purpose": "Efficient unified computer-vision architecture",
     "primary_objective": "maximize REAL detection AP/FLOP subject to minimum latency + VRAM + parameters + deployment cost"

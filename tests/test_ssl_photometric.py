@@ -5,7 +5,7 @@ import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from neuravex.geometry.camera import CameraIntrinsics
 
-from neuravex.losses.photometric import (
+from neuravex.loss.photometric import (
     RelativePoseEstimator,
     ViewSynthesisWarp,
     PhotometricReconstructionLoss

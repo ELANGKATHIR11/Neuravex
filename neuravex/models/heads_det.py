@@ -94,12 +94,17 @@ class MultiScaleDetectionHead(nn.Module):
             nn.Conv2d(in_channels, num_prototypes, 1) for _ in strides
         ])
 
-        # Optional DEM depth cross-gating projection: aligns DEM depth prior with 3D regression
+        # Optional DEM depth cross-gating projection: residual modulation centered at 1.0
         self.dem_depth_gate = nn.Sequential(
             ConvBNAct(1, 16, 3),
             nn.Conv2d(16, 1, 1),
-            nn.Sigmoid()
+            nn.Tanh()
         )
+        nn.init.zeros_(self.dem_depth_gate[1].weight)
+        nn.init.zeros_(self.dem_depth_gate[1].bias)
+
+        # Bounded cache for anchor grids & stride tensors keyed by (H, W, stride, device, dtype)
+        self._anchor_cache = {}
 
         # Global fallbacks for backward compatibility
         self.log_sigma_xyz = nn.Parameter(torch.zeros(3))
@@ -107,6 +112,25 @@ class MultiScaleDetectionHead(nn.Module):
         self.log_sigma_yaw = nn.Parameter(torch.zeros(1))
 
         self._init_biases()
+
+    def _get_anchors(self, H: int, W: int, s: int, device: torch.device, dtype: torch.dtype):
+        if not torch.onnx.is_in_onnx_export():
+            key = (H, W, s, device, dtype)
+            cached = self._anchor_cache.get(key)
+            if cached is not None:
+                return cached
+        yv, xv = torch.meshgrid(
+            torch.arange(H, device=device, dtype=dtype),
+            torch.arange(W, device=device, dtype=dtype),
+            indexing="ij"
+        )
+        grid_points = torch.stack([(xv + 0.5) * s, (yv + 0.5) * s], dim=-1).reshape(H * W, 2)
+        stride_tensor = torch.full((H * W, 1), s, device=device, dtype=dtype)
+        if not torch.onnx.is_in_onnx_export():
+            if len(self._anchor_cache) >= 24:
+                self._anchor_cache.clear()
+            self._anchor_cache[(H, W, s, device, dtype)] = (grid_points, stride_tensor)
+        return grid_points, stride_tensor
 
     def _init_biases(self):
         prior_prob = 0.01
@@ -123,13 +147,14 @@ class MultiScaleDetectionHead(nn.Module):
         return torch.cat([x1, y1, x2, y2], dim=-1)
 
     def forward(self, feats: list, intrinsics = None, dem_depth_map: torch.Tensor = None,
-                return_o2m: bool = None, compute_3d: bool = True):
+                return_o2m: bool = None, compute_3d: bool = True, compute_masks: bool = True):
         """
         feats: list of [q3, q4, q5]
         intrinsics: CameraIntrinsics for pinhole unprojection
         dem_depth_map: (B, 1, H, W) metric depth map from CameraAwareDEM for cross-gating
         return_o2m: If True (or during training by default), returns auxiliary O2M head predictions
         compute_3d: If False, completely skips 3D and DEM cross-gating for zero-overhead 2D detection
+        compute_masks: If False, skips YOLACT mask coefficient projection for faster det-only inference
         """
         if return_o2m is None:
             return_o2m = self.training
@@ -157,12 +182,13 @@ class MultiScaleDetectionHead(nn.Module):
             cls_out = self.cls_preds[i](c_feat).permute(0, 2, 3, 1).reshape(B, H * W, self.num_classes)
             box_dist_out = self.box_preds[i](r_feat).permute(0, 2, 3, 1).reshape(B, H * W, 4 * self.reg_max)
 
-            # Per-detection mask coefficients for instance mask assembly
-            mask_coeff_out = self.mask_coeff_preds[i](r_feat).permute(0, 2, 3, 1).reshape(B, H * W, self.num_prototypes)
-
             all_cls.append(cls_out)
             all_box_dist.append(box_dist_out)
-            all_mask_coeffs.append(mask_coeff_out)
+
+            # Per-detection mask coefficients for instance mask assembly (conditional)
+            if compute_masks:
+                mask_coeff_out = self.mask_coeff_preds[i](r_feat).permute(0, 2, 3, 1).reshape(B, H * W, self.num_prototypes)
+                all_mask_coeffs.append(mask_coeff_out)
 
             # 2. Auxiliary One-to-Many Head (O2M)
             if return_o2m:
@@ -186,22 +212,15 @@ class MultiScaleDetectionHead(nn.Module):
                 all_unc_xyz.append(unc_xyz_out)
                 all_unc_lwh.append(unc_lwh_out)
 
-            # Spatial grid & anchors
-            yv, xv = torch.meshgrid(
-                torch.arange(H, device=f.device, dtype=f.dtype),
-                torch.arange(W, device=f.device, dtype=f.dtype),
-                indexing="ij"
-            )
-            grid_points = torch.stack([(xv + 0.5) * s, (yv + 0.5) * s], dim=-1).reshape(H * W, 2)
-            stride_tensor = torch.full((H * W, 1), s, device=f.device, dtype=f.dtype)
-
+            # Cached spatial grid & anchors
+            grid_points, stride_tensor = self._get_anchors(H, W, s, f.device, f.dtype)
             all_anchors.append(grid_points)
             all_strides.append(stride_tensor)
 
-            # DEM depth cross-gating sample at scale
+            # DEM depth cross-gating sample at scale (residual modulation centered at 1.0)
             if compute_3d and dem_depth_map is not None:
                 dem_down = F.interpolate(dem_depth_map, size=(H, W), mode="bilinear", align_corners=False)
-                gate = self.dem_depth_gate(dem_down)
+                gate = 1.0 + 0.5 * self.dem_depth_gate(dem_down)
                 dem_prior = (dem_down * gate).permute(0, 2, 3, 1).reshape(B, H * W, 1)
                 all_dem_priors.append(dem_prior)
 

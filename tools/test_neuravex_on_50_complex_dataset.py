@@ -20,13 +20,10 @@ import torch
 import numpy as np
 import cv2
 
-# Ensure project roots are on path
+# Ensure project root is on path
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
-ML_DIR = os.path.join(BASE_DIR, "ml_neuravex")
-if ML_DIR not in sys.path:
-    sys.path.insert(0, ML_DIR)
 
 from neuravex.models.neuravex import Neuravex
 from neuravex.geometry.camera import CameraIntrinsics

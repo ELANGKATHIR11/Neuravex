@@ -22,7 +22,10 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATASET_DIR = os.path.join(BASE_DIR, "Dataset", "Complex_MultiModal_50_Testset")
 OUTPUT_DIR = os.path.join(BASE_DIR, "benchmark_runs", "industry_report", "visualizations")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
-ARTIFACT_DIR = r"C:\Users\elang\brain\58aeb23f-629e-4cc6-9dc3-72feabba9ded" if False else r"C:\Users\elang\.gemini\antigravity-ide\brain\58aeb23f-629e-4cc6-9dc3-72feabba9ded"
+ARTIFACT_DIR = os.environ.get(
+    "NEURAVEX_ARTIFACT_DIR",
+    os.path.join(BASE_DIR, "benchmark_runs", "artifacts"),
+)
 os.makedirs(ARTIFACT_DIR, exist_ok=True)
 
 

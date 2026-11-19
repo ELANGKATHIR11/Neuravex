@@ -28,6 +28,7 @@ import hashlib
 import argparse
 import random
 import platform
+import subprocess
 import numpy as np
 import torch
 
@@ -38,15 +39,43 @@ def compute_sha256(file_path: str) -> str:
     if not file_path or not os.path.exists(file_path):
         return "N/A"
     h = hashlib.sha256()
+    if os.path.isdir(file_path):
+        entries = []
+        for root, _, files in os.walk(file_path):
+            for fname in files:
+                full = os.path.join(root, fname)
+                rel = os.path.relpath(full, file_path).replace("\\", "/")
+                entries.append((rel, os.path.getsize(full)))
+        entries.sort()
+        for rel, size in entries:
+            h.update(f"{rel}:{size}\n".encode("utf-8"))
+        return h.hexdigest()[:16]
     with open(file_path, "rb") as f:
         while chunk := f.read(65536):
             h.update(chunk)
     return h.hexdigest()[:16]
 
 
+def get_git_commit() -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except Exception:
+        return "unknown"
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Neuravex Canonical Benchmark Runner")
-    parser.add_argument("--model", type=str, default="nano", choices=["nano", "small", "medium", "large"], help="Architecture size")
+    parser.add_argument(
+        "--model",
+        type=str,
+        default="nano",
+        choices=["pico", "femto", "nano", "lite", "edge", "pro", "omni", "micro", "small", "medium", "large", "xlarge"],
+        help="Architecture size",
+    )
     parser.add_argument("--weights", type=str, default=None, help="Path to weights file")
     parser.add_argument("--dataset", type=str, default=None, help="Path to evaluation dataset")
     parser.add_argument("--device", type=str, default="auto", help="Compute device ('cuda', 'cpu', 'auto')")
@@ -103,7 +132,7 @@ def run_benchmark():
 
     if args.weights and os.path.exists(args.weights):
         print(f"Loading checkpoint: {args.weights}...")
-        ckpt = torch.load(args.weights, map_location=target_device)
+        ckpt = torch.load(args.weights, map_location=target_device, weights_only=False)
         state_dict = ckpt.get("model_state_dict", ckpt)
         model.load_state_dict(state_dict, strict=False)
 
@@ -161,6 +190,7 @@ def run_benchmark():
     report = {
         "metadata": {
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "git_commit": get_git_commit(),
             "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
             "python_version": platform.python_version(),
             "torch_version": torch.__version__,

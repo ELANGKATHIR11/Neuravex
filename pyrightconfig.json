@@ -1,11 +1,13 @@
 {
   "include": [
-    "backend",
-    "ml_neuravex"
+    "neuravex",
+    "neuravex_spatial3d",
+    "tests"
   ],
-  "extraPaths": [
+  "exclude": [
+    "**/__pycache__",
     "ml_neuravex",
-    "backend"
-  ],
-  "pythonVersion": "3.12"
+    "research",
+    "benchmark_runs"
+  ]
 }

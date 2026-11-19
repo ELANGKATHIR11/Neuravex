@@ -61,7 +61,7 @@ class Mask3DProjector:
         if pts.shape[0] < 5:
             return None
 
-        center, lwh, yaw = compute_lwh_from_pointcloud(pts)
+        center, lwh, yaw = compute_lwh_from_pointcloud(pts, frame="camera")
         return BoundingBox3D(
             center=center,
             size_lwh=lwh,

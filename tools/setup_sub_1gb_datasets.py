@@ -66,7 +66,11 @@ def setup_usgs_3dep_dem():
         np.save(dem_10m_path, elevation_10m.astype(np.float32))
         print("Saved USGS 3DEP 10m multi-resolution DEM raster:", dem_10m_path)
 
-if __name__ == "__main__":
+def main():
     setup_kitti_mini()
     setup_usgs_3dep_dem()
     print("All requested benchmark splits under 1GB configured.")
+
+
+if __name__ == "__main__":
+    main()

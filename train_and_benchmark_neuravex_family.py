@@ -46,9 +46,8 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ML_NEURAVEX_DIR = os.path.join(BASE_DIR, "ml_neuravex")
-if ML_NEURAVEX_DIR not in sys.path:
-    sys.path.insert(0, ML_NEURAVEX_DIR)
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
 
 from neuravex import (
     build_neuravex,
@@ -73,7 +72,10 @@ CHECKPOINT_DIR = os.path.join(OUTPUT_DIR, "checkpoints")
 os.makedirs(CHECKPOINT_DIR, exist_ok=True)
 VIS_DIR = os.path.join(OUTPUT_DIR, "visualizations")
 os.makedirs(VIS_DIR, exist_ok=True)
-ARTIFACT_DIR = r"C:\Users\elang\.gemini\antigravity-ide\brain\b11e9575-28c9-4e22-9904-975b44305625"
+ARTIFACT_DIR = os.environ.get(
+    "NEURAVEX_ARTIFACT_DIR",
+    os.path.join(BASE_DIR, "benchmark_runs", "artifacts"),
+)
 
 CAR_CLASSES = ['Ambulance', 'Bus', 'Car', 'Motorcycle', 'Truck']
 ANIMAL_CLASSES = ["Asiatic Lion", "Indian Cow", "Indian Dog", "Indian Macaque", "Langur", "tiger"]

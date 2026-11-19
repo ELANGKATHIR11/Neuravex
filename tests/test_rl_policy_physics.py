@@ -4,7 +4,7 @@ import sys
 import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from neuravex.engine.adaptive_compute import ActorCriticComputePolicy, compute_dynamic_budget_reward
-from neuravex.losses.physics_rl import PhysicsConstraintReward, PhysicsTestTimeSelfCorrector
+from neuravex.loss.physics_rl import PhysicsConstraintReward, PhysicsTestTimeSelfCorrector
 
 
 def test_actor_critic_compute_policy():

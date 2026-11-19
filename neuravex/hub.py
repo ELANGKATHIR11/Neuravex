@@ -14,11 +14,8 @@ import torch
 import torch.nn as nn
 
 # Base GitHub URLs for Neuravex asset downloads
-GITHUB_REPO_RAW = "https://raw.githubusercontent.com/ELANGKATHIR11/Neuravex/main/weights"
 GITHUB_MEDIA_BASE = "https://media.githubusercontent.com/media/ELANGKATHIR11/Neuravex/main/weights"
 GITHUB_RAW_BASE = "https://github.com/ELANGKATHIR11/Neuravex/raw/main/weights"
-GITHUB_RELEASE_TAG = "v0.3.0"
-GITHUB_RELEASE_BASE = f"https://github.com/ELANGKATHIR11/Neuravex/releases/download/{GITHUB_RELEASE_TAG}"
 
 # Model registry detailing variant, filename, size, tasks, and target device
 MODEL_REGISTRY: Dict[str, Dict[str, Any]] = {
@@ -132,14 +129,32 @@ def list_models():
     print("=" * 95)
 
 
-def download_model(model_name: str, dest_dir: Optional[str] = None, force: bool = False) -> str:
+def verify_sha256(filepath: str, expected_sha256: str) -> bool:
+    """Verify SHA-256 digest of a downloaded checkpoint file."""
+    h = hashlib.sha256()
+    with open(filepath, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest().lower() == expected_sha256.lower().strip()
+
+
+def download_model(
+    model_name: str,
+    dest_dir: Optional[str] = None,
+    force: bool = False,
+    expected_sha256: Optional[str] = None,
+    timeout: int = 30,
+) -> str:
     """
-    Download a pretrained model or checkpoint by its model key.
+    Download a pretrained model or checkpoint by its model key using atomic file writes
+    and optional SHA-256 verification.
 
     Args:
         model_name: Model name key (e.g. 'neuravex-nano', 'neuravex-dgpu', 'neuravex-edge')
         dest_dir: Optional custom destination folder. If None, uses ~/.cache/neuravex/models/
         force: If True, re-downloads even if file already exists locally.
+        expected_sha256: Optional SHA-256 hex digest to verify integrity.
+        timeout: Network socket timeout in seconds (default: 30).
 
     Returns:
         Local filepath to the downloaded model checkpoint.
@@ -162,10 +177,14 @@ def download_model(model_name: str, dest_dir: Optional[str] = None, force: bool 
     save_folder = dest_dir or get_cache_dir()
     os.makedirs(save_folder, exist_ok=True)
     local_path = os.path.join(save_folder, filename)
+    sha_target = expected_sha256 or meta.get("sha256")
 
     if os.path.exists(local_path) and not force and os.path.getsize(local_path) > 1000:
-        print(f"[Neuravex Hub] Using cached model: {local_path} ({os.path.getsize(local_path)/1e6:.2f} MB)")
-        return local_path
+        if sha_target and not verify_sha256(local_path, sha_target):
+            print(f"[Neuravex Hub] Checksum mismatch on cached file {local_path}; re-downloading...")
+        else:
+            print(f"[Neuravex Hub] Using cached model: {local_path} ({os.path.getsize(local_path)/1e6:.2f} MB)")
+            return local_path
 
     # Check local workspace paths before downloading over network
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -173,13 +192,16 @@ def download_model(model_name: str, dest_dir: Optional[str] = None, force: bool 
         os.path.join(repo_root, "weights", filename),
         os.path.join(repo_root, "benchmark_runs", "industry_report", filename),
         os.path.join(repo_root, "benchmark_runs", "family_comparison", "checkpoints", filename),
-        os.path.join(repo_root, "ml_neuravex", "benchmark_runs", "industry_report", filename),
-        os.path.join(repo_root, "ml_neuravex", "weights", filename),
     ]
     for sp in search_paths:
         if os.path.exists(sp) and os.path.getsize(sp) > 1000:
             import shutil
-            shutil.copy2(sp, local_path)
+            tmp_path = f"{local_path}.part"
+            shutil.copy2(sp, tmp_path)
+            if sha_target and not verify_sha256(tmp_path, sha_target):
+                os.remove(tmp_path)
+                continue
+            os.replace(tmp_path, local_path)
             print(f"[Neuravex Hub] Loaded local repository weights from {sp} -> {local_path}")
             return local_path
 
@@ -190,34 +212,48 @@ def download_model(model_name: str, dest_dir: Optional[str] = None, force: bool 
         f"{GITHUB_MEDIA_BASE}/{filename}",
     ]
 
-    def progress_bar(block_num, block_size, total_size):
-        downloaded = block_num * block_size
-        if total_size > 0:
-            percent = min(100.0, downloaded * 100.0 / total_size)
-            bar = "#" * int(percent // 2) + "-" * (50 - int(percent // 2))
-            sys.stdout.write(f"\r  [{bar}] {percent:5.1f}% ({downloaded / 1e6:5.2f} / {total_size / 1e6:5.2f} MB)")
-            sys.stdout.flush()
-
     download_success = False
     last_err = None
+    tmp_path = f"{local_path}.part"
     for url in candidate_urls:
         print(f"[Neuravex Hub] Attempting download for {key} ({meta['size_mb']:.2f} MB) from:\n  -> {url}")
         print(f"  Destination: {local_path}")
         try:
-            urllib.request.urlretrieve(url, local_path, reporthook=progress_bar)
-            if os.path.exists(local_path) and os.path.getsize(local_path) < 1000 and meta['size_mb'] > 1.0:
-                with open(local_path, "rb") as test_f:
+            req = urllib.request.Request(url, headers={"User-Agent": "Neuravex-Hub/0.4.0"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp_path, "wb") as out_f:
+                total_size = int(resp.headers.get("Content-Length", "0") or "0")
+                downloaded = 0
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    downloaded += len(chunk)
+                    if total_size > 0:
+                        percent = min(100.0, downloaded * 100.0 / total_size)
+                        bar = "#" * int(percent // 2) + "-" * (50 - int(percent // 2))
+                        sys.stdout.write(f"\r  [{bar}] {percent:5.1f}% ({downloaded / 1e6:5.2f} / {total_size / 1e6:5.2f} MB)")
+                        sys.stdout.flush()
+
+            if os.path.exists(tmp_path) and os.path.getsize(tmp_path) < 1000 and meta["size_mb"] > 1.0:
+                with open(tmp_path, "rb") as test_f:
                     header = test_f.read(30)
                     if b"git-lfs" in header:
-                        os.remove(local_path)
+                        os.remove(tmp_path)
                         raise RuntimeError("Received Git LFS pointer instead of binary weights. Trying next endpoint...")
+
+            if sha_target and not verify_sha256(tmp_path, sha_target):
+                os.remove(tmp_path)
+                raise RuntimeError(f"SHA-256 verification failed for {filename} from {url}")
+
+            os.replace(tmp_path, local_path)
             print("\n[Neuravex Hub] Download complete successfully!")
             download_success = True
             break
         except Exception as e:
-            if os.path.exists(local_path):
+            if os.path.exists(tmp_path):
                 try:
-                    os.remove(local_path)
+                    os.remove(tmp_path)
                 except OSError:
                     pass
             last_err = e
@@ -259,6 +295,10 @@ def load_model(model_name: str, num_classes: int = 80, device: Optional[str] = N
     meta = MODEL_REGISTRY.get(key, {})
     variant = meta.get("variant", "nano")
     weights_path = download_model(key)
+
+    if weights_path.endswith(".onnx"):
+        from .deployment.onnx_backend import ORTInferenceEngine
+        return ORTInferenceEngine(weights_path)
 
     if device is None:
         target_device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")

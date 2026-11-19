@@ -34,5 +34,5 @@ Before this overhaul, Neuravex suffered from:
 | **ROI Refiner (`object_refinement.py`)** | Full-frame uniform resolution | `ObjectCentricRefiner` (global detection + candidate ROI Align) | High contour precision and BoS without dense high-res cost |
 | **Uncertainty Engine (`uncertainty.py`)** | Raw classification logits | Temperature scaling + DFL dispersion variance | Quantitative epistemic/aleatoric uncertainty per box |
 | **Memory Optimizer (`memory_opt.py`)** | Standard PyTorch default memory | In-place activations, channels-last layout, `inference_mode` | Minimal peak VRAM (29.7 MB for Pico, 43.2 MB for Nano) |
-| **System Profiler (`benchmarks/profiler.py`)** | Ad-hoc wall-clock timing | P50/P95/P99 latency, FLOPs, FPS, RAM, VRAM, Energy (mJ) | Separates warmup from steady state; zero metric fabrication |
-| **Benchmark Harness (`benchmarks/benchmark_harness.py`)** | Otsu threshold heuristics | Real dataset annotations, standard COCO mAP50/mAP50:95 | Honest, reproducible evaluation across repeated runs |
+| **System Profiler (`neuravex/benchmarks/profiler.py`)** | Ad-hoc wall-clock timing | P50/P95/P99 latency, FLOPs, FPS, RAM, VRAM, Energy (mJ) | Separates warmup from steady state; zero metric fabrication |
+| **Benchmark Harness (`neuravex/benchmarks/benchmark_harness.py`)** | Otsu threshold heuristics | Real dataset annotations, standard COCO mAP50/mAP50:95 | Honest, reproducible evaluation across repeated runs |

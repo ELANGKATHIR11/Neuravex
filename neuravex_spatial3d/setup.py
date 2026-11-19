@@ -22,12 +22,14 @@ setup(
         "Topic :: Scientific/Engineering :: Artificial Intelligence",
         "Topic :: Scientific/Engineering :: Image Recognition",
     ],
-    python_requires=">=3.11",
+    python_requires=">=3.8",
     install_requires=[
         "numpy>=1.22.0",
         "torch>=2.0.0",
         "torchvision>=0.15.0",
         "scipy>=1.9.0",
+        "opencv-python>=4.5.0",
+        "Pillow>=8.0.0",
     ],
     extras_require={
         "cuda": ["torch>=2.0.0"],

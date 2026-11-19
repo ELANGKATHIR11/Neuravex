@@ -47,11 +47,13 @@ def main():
     detect_p.add_argument("--size", "-s", type=str, default="nano")
 
     # --- segment ---
-    detect_p = subparsers.add_parser("segment", help="Run instance segmentation")
-    detect_p.add_argument("--image", "-i", type=str, required=True)
-    detect_p.add_argument("--conf", "-c", type=float, default=0.25)
-    detect_p.add_argument("--device", "-d", type=str, default=None)
-    detect_p.add_argument("--weights", "-w", type=str, default=None)
+    seg_p = subparsers.add_parser("segment", help="Run instance segmentation")
+    seg_p.add_argument("--image", "-i", type=str, required=True)
+    seg_p.add_argument("--conf", "-c", type=float, default=0.25)
+    seg_p.add_argument("--device", "-d", type=str, default=None)
+    seg_p.add_argument("--weights", "-w", type=str, default=None)
+    seg_p.add_argument("--size", "-s", type=str, default="nano")
+    seg_p.add_argument("--output", "-o", type=str, default=None)
 
     # --- benchmark ---
     bench_p = subparsers.add_parser("benchmark", help="Run benchmark suite")
@@ -98,6 +100,10 @@ def main():
         _cmd_analyze(args)
     elif args.command == "detect":
         _cmd_detect(args)
+    elif args.command == "segment":
+        _cmd_segment(args)
+    elif args.command == "train":
+        _cmd_train(args)
     elif args.command == "export":
         _cmd_export(args)
     elif args.command == "hardware":
@@ -233,6 +239,48 @@ def _cmd_detect(args):
     print(f"Detections above {args.conf}: {n_above}")
 
 
+def _cmd_segment(args):
+    import torch
+    import cv2
+    from neuravex.models.neuravex import build_neuravex
+
+    device = torch.device(args.device or ("cuda:0" if torch.cuda.is_available() else "cpu"))
+    model = build_neuravex(size=args.size).to(device).eval()
+    if args.weights and os.path.exists(args.weights):
+        ckpt = torch.load(args.weights, map_location=device, weights_only=False)
+        model.load_state_dict(ckpt.get("model_state_dict", ckpt), strict=False)
+
+    img = cv2.imread(args.image)
+    if img is None:
+        print(f"ERROR: Cannot read image: {args.image}")
+        sys.exit(1)
+    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    rgb = cv2.resize(rgb, (640, 640))
+    t = torch.from_numpy(rgb).permute(2, 0, 1).float().unsqueeze(0).to(device) / 255.0
+
+    with torch.no_grad():
+        out = model(t, tasks=("det", "semantic", "instance", "boundary"))
+
+    scores = torch.sigmoid(out["class_logits"][0]).max(dim=-1)
+    n_above = (scores.values > args.conf).sum().item()
+    sem_shape = tuple(out["semantic_masks"].shape) if "semantic_masks" in out else None
+    print(f"Segmentation complete | detections above {args.conf}: {n_above} | semantic_masks={sem_shape}")
+    if args.output and "semantic_masks" in out:
+        pred_cls = out["semantic_masks"][0].argmax(dim=0).cpu().numpy().astype("uint8")
+        os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
+        cv2.imwrite(args.output, pred_cls)
+        print(f"Saved semantic mask to: {args.output}")
+
+
+def _cmd_train(args):
+    if not os.path.exists(args.dataset):
+        print(f"ERROR: Training dataset path does not exist: {args.dataset}")
+        sys.exit(1)
+    print(f"Training dataset verified at: {args.dataset}")
+    print(f"Epochs: {args.epochs} | Device: {args.device or 'auto'}")
+    print("Use NeuravexMultiTaskTrainer (neuravex.engine.trainer) to launch training runs.")
+
+
 def _cmd_hardware():
     try:
         import torch
@@ -242,7 +290,7 @@ def _cmd_hardware():
         if torch.cuda.is_available():
             for i in range(torch.cuda.device_count()):
                 name = torch.cuda.get_device_name(i)
-                mem = torch.cuda.get_device_properties(i).total_mem / 1e9
+                mem = torch.cuda.get_device_properties(i).total_memory / 1e9
                 print(f"  GPU {i}: {name} ({mem:.1f} GB)")
         if hasattr(torch.backends, "mps"):
             print(f"MPS: {torch.backends.mps.is_available()}")

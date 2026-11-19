@@ -4,7 +4,6 @@ Global terminal entrypoints:
   neuravex-spatial3d info             - Inspect hardware, CUDA, cuDNN, Intel/AMD AVX accelerators
   neuravex-spatial3d analyze          - Run native 3D spatial perception on image/photo
   neuravex-spatial3d live             - Run real-time live camera/stream 3D perception dashboard
-  neuravex-spatial3d dem              - Generate DEM terrain elevation, slope & aspect from depth map
 """
 
 import sys
@@ -70,6 +69,7 @@ def main():
     elif args.command == "live":
         source = int(args.source) if args.source.isdigit() else args.source
         pipeline = sp3d.LiveVideoPipeline()
+        writer = None
         print(f"Starting Neuravex Native Live 3D Stream on source: {source}...")
         try:
             for result, annotated_frame in pipeline.stream_live(video_source=source, conf_threshold=args.conf):
@@ -78,12 +78,20 @@ def main():
                 sys.stdout.write(f"\r[Live 3D] FPS: {fps:5.1f} | Tracked Objects: {len(boxes):2d} | DEM Mean Elev: {result['dem_metrics']['mean_elevation_m']:.2f} m")
                 sys.stdout.flush()
 
+                if args.output and annotated_frame is not None:
+                    if writer is None:
+                        h_f, w_f = annotated_frame.shape[:2]
+                        writer = sp3d.VideoWriter(args.output, fps=max(1.0, float(fps)), frame_size=(w_f, h_f))
+                    writer.write_frame(annotated_frame)
+
                 if not args.no_gui and annotated_frame is not None:
                     cv2.imshow("Neuravex Native Live 3D Stream", annotated_frame)
                     if cv2.waitKey(1) & 0xFF == ord('q'):
                         break
             print("\nStream finished.")
         finally:
+            if writer is not None:
+                writer.release()
             cv2.destroyAllWindows()
 
     else:

@@ -57,6 +57,10 @@ class CameraIntrinsics:
             cy=self.cy * scale_y,
             width=int(self.width * scale_x),
             height=int(self.height * scale_y),
+            k1=self.k1,
+            k2=self.k2,
+            p1=self.p1,
+            p2=self.p2,
             device=self.device
         )
 
@@ -77,6 +81,7 @@ class CameraIntrinsics:
     def project_points(self, points_3d: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Project 3D points (X, Y, Z) into 2D pixel coordinates (u, v) and depth Z.
+        Applies Brown-Conrady radial/tangential lens distortion when coefficients are non-zero.
         Returns:
             u, v, z
         """
@@ -85,8 +90,18 @@ class CameraIntrinsics:
         eps = 1e-6
         z_safe = torch.clamp(z, min=eps)
 
-        u = (x * self.fx / z_safe) + self.cx
-        v = (y * self.fy / z_safe) + self.cy
+        xn = x / z_safe
+        yn = y / z_safe
+        if self.k1 != 0.0 or self.k2 != 0.0 or self.p1 != 0.0 or self.p2 != 0.0:
+            r2 = xn * xn + yn * yn
+            radial = 1.0 + self.k1 * r2 + self.k2 * (r2 * r2)
+            xd = xn * radial + 2.0 * self.p1 * xn * yn + self.p2 * (r2 + 2.0 * xn * xn)
+            yd = yn * radial + self.p1 * (r2 + 2.0 * yn * yn) + 2.0 * self.p2 * xn * yn
+        else:
+            xd, yd = xn, yn
+
+        u = (xd * self.fx) + self.cx
+        v = (yd * self.fy) + self.cy
         return u, v, z
 
 

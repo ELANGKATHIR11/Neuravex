@@ -71,7 +71,8 @@ class Neuravex(nn.Module):
     def forward(self, x: torch.Tensor, intrinsics: Optional[CameraIntrinsics] = None, tasks: Optional[Tuple[str, ...]] = None,
                 routing_threshold: float = 0.5, force_full_compute: bool = False,
                 use_rl_policy: bool = False, trajectory_tokens: Optional[torch.Tensor] = None,
-                pairwise_indices: Optional[torch.Tensor] = None, prompt_prototype: Optional[torch.Tensor] = None) -> dict:
+                pairwise_indices: Optional[torch.Tensor] = None, prompt_prototype: Optional[torch.Tensor] = None,
+                proto_full_res: bool = True) -> dict:
         """
         tasks: tuple of active tasks. If None, runs all configured modalities.
         For detection-only inference: pass tasks=('det',), which bypasses seg and DEM heads
@@ -127,13 +128,25 @@ class Neuravex(nn.Module):
             outputs["routing_stats"] = routing_stats
 
             compute_3d = (tasks is None) or ("geometry_3d" in tasks) or ("3d" in tasks) or (("dem" in tasks or "depth" in tasks) and "det" in tasks)
+            compute_masks = (tasks is None) or any(t in tasks for t in ("seg", "semantic", "instance", "boundary", "proto"))
             det_feats = [q3_det, q4, q5]
-            det_out = self.det_head(det_feats, intrinsics=intrinsics, dem_depth_map=dem_depth_map, compute_3d=compute_3d)
+            det_out = self.det_head(
+                det_feats,
+                intrinsics=intrinsics,
+                dem_depth_map=dem_depth_map,
+                compute_3d=compute_3d,
+                compute_masks=compute_masks,
+            )
             outputs.update(det_out)
 
         # 5. Multi-layer segmentation
-        if tasks is None or "semantic" in tasks or "instance" in tasks or "boundary" in tasks:
-            seg_out = self.seg_head(q3_seg, q4, q5, out_hw)
+        if tasks is None or "seg" in tasks or "semantic" in tasks or "instance" in tasks or "boundary" in tasks or "proto" in tasks:
+            seg_active = None
+            if tasks is not None and "seg" not in tasks:
+                seg_active = tuple(t for t in ("semantic", "boundary", "instance", "quality", "parts", "proto") if t in tasks)
+                if "instance" in tasks and "proto" not in seg_active:
+                    seg_active = seg_active + ("proto",)
+            seg_out = self.seg_head(q3_seg, q4, q5, out_hw, active_outputs=seg_active, proto_full_res=proto_full_res)
             outputs.update(seg_out)
 
         # 6. Depth-Aware Geometry-Gated Human Pose Estimation
@@ -182,12 +195,12 @@ class Neuravex(nn.Module):
         from ..engine.precision_perception import PrecisionPerceptionPipeline
         params = list(self.parameters())
         device = params[0].device if len(params) > 0 else "cpu"
-        pipeline = PrecisionPerceptionPipeline(conf_thresh=conf_thresh, device=str(device))
+        pipeline = PrecisionPerceptionPipeline(model=self, conf_thresh=conf_thresh, device=str(device))
         return pipeline.analyze(image_path_or_array, output_vis_path=output_vis_path, output_json_path=output_json_path)
 
 def build_neuravex(size: str = "nano", num_classes: int = 80, reg_max: int = 16,
                    enable_pose: Optional[bool] = None, enable_st_intel: Optional[bool] = None,
-                   enable_prompt: Optional[bool] = None, enable_slots: bool = False,
+                   enable_prompt: Optional[bool] = None, enable_slots: Optional[bool] = None,
                    num_slots: int = 8) -> Neuravex:
     """
     Factory function for scalable Neuravex variants spanning IoT/CPU to Data-Center GPUs:
@@ -215,22 +228,26 @@ def build_neuravex(size: str = "nano", num_classes: int = 80, reg_max: int = 16,
     }
 
     size_clean = size.lower().replace("neuravex-", "").replace("neuravex_", "")
-    base, d_mul = configs.get(size_clean, (16, 0.33))
+    if size_clean not in configs:
+        raise ValueError(f"Unknown Neuravex model size: {size!r}. Valid sizes: {sorted(configs.keys())}")
+    base, d_mul = configs[size_clean]
 
     # Defaults based on model variant hierarchy if not explicitly set
     if size_clean in ("pico", "femto", "nano", "lite", "micro"):
         if enable_pose is None: enable_pose = False
         if enable_st_intel is None: enable_st_intel = False
         if enable_prompt is None: enable_prompt = False
+        if enable_slots is None: enable_slots = False
     elif size_clean in ("edge", "small", "pro", "medium"):
         if enable_pose is None: enable_pose = True
         if enable_st_intel is None: enable_st_intel = False
         if enable_prompt is None: enable_prompt = True
+        if enable_slots is None: enable_slots = False
     else:  # omni, large, xlarge
         if enable_pose is None: enable_pose = True
         if enable_st_intel is None: enable_st_intel = True
         if enable_prompt is None: enable_prompt = True
-        enable_slots = True
+        if enable_slots is None: enable_slots = True
 
     return Neuravex(
         num_classes=num_classes,

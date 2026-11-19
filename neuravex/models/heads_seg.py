@@ -29,25 +29,42 @@ class MultiLayerSegmentationHead(nn.Module):
         self.parts_head = nn.Conv2d(c, num_parts, 1)
         self.proto_head = nn.Conv2d(c, num_prototypes, 1)
 
-    def forward(self, q3, q4, q5, out_hw: tuple):
+    def forward(self, q3, q4, q5, out_hw: tuple, active_outputs=None, proto_full_res: bool = True):
+        """
+        Args:
+            out_hw: Target (H, W) spatial resolution.
+            active_outputs: Optional collection of output keys to compute
+                ("semantic", "boundary", "instance", "quality", "parts", "proto").
+                If None, computes all outputs (backward-compatible default).
+            proto_full_res: If False, keeps `proto_masks` at stride-8 feature resolution
+                to drastically reduce VRAM and upsampling latency during inference.
+        """
         f3 = q3
         f4 = F.interpolate(q4, size=q3.shape[-2:], mode="bilinear", align_corners=False)
         f5 = F.interpolate(q5, size=q3.shape[-2:], mode="bilinear", align_corners=False)
         feat = self.fuse_conv(torch.cat([f3, f4, f5], dim=1))
 
-        sem_logits = F.interpolate(self.semantic_head(feat), size=out_hw, mode="bilinear", align_corners=False)
-        bound_logits = F.interpolate(self.boundary_head(feat), size=out_hw, mode="bilinear", align_corners=False)
-        inst_raw = F.interpolate(self.instance_head(feat), size=out_hw, mode="bilinear", align_corners=False)
-        inst_emb = F.normalize(inst_raw, dim=1)
-        quality_logits = F.interpolate(self.quality_head(feat), size=out_hw, mode="bilinear", align_corners=False)
-        parts_logits = F.interpolate(self.parts_head(feat), size=out_hw, mode="bilinear", align_corners=False)
-        proto_masks = F.interpolate(self.proto_head(feat), size=out_hw, mode="bilinear", align_corners=False)
-
-        return {
-            "semantic_masks": sem_logits,
-            "boundary_map": bound_logits,
-            "instance_embeddings": inst_emb,
-            "mask_quality": quality_logits,
-            "part_masks": parts_logits,
-            "proto_masks": proto_masks
+        active = set(active_outputs) if active_outputs is not None else {
+            "semantic", "boundary", "instance", "quality", "parts", "proto"
         }
+        out = {}
+
+        if "semantic" in active:
+            out["semantic_masks"] = F.interpolate(self.semantic_head(feat), size=out_hw, mode="bilinear", align_corners=False)
+        if "boundary" in active:
+            out["boundary_map"] = F.interpolate(self.boundary_head(feat), size=out_hw, mode="bilinear", align_corners=False)
+        if "instance" in active:
+            inst_raw = F.interpolate(self.instance_head(feat), size=out_hw, mode="bilinear", align_corners=False)
+            out["instance_embeddings"] = F.normalize(inst_raw, dim=1)
+        if "quality" in active:
+            out["mask_quality"] = F.interpolate(self.quality_head(feat), size=out_hw, mode="bilinear", align_corners=False)
+        if "parts" in active:
+            out["part_masks"] = F.interpolate(self.parts_head(feat), size=out_hw, mode="bilinear", align_corners=False)
+        if "proto" in active:
+            proto_raw = self.proto_head(feat)
+            if proto_full_res:
+                out["proto_masks"] = F.interpolate(proto_raw, size=out_hw, mode="bilinear", align_corners=False)
+            else:
+                out["proto_masks"] = proto_raw
+
+        return out
