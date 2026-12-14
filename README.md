@@ -6,7 +6,7 @@
 
 [![Release: v0.4.0](https://img.shields.io/badge/Release-v0.4.0-brightgreen.svg)](https://github.com/ELANGKATHIR11/Neuravex/releases)
 [![Global Package](https://img.shields.io/badge/Package-neuravex--spatial3d-blueviolet.svg)](https://github.com/ELANGKATHIR11/Neuravex)
-[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL_3.0-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-ee4c2c.svg)](https://pytorch.org/)
 [![Python: 3.11+](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://python.org)
 [![Trained on DGPU](https://img.shields.io/badge/DGPU-RTX%205060%20(4%2C497%20Images%20Unified)-76b900.svg)](https://nvidia.com/)
@@ -259,4 +259,4 @@ print("3D Metrics:", results.get("spatial_3d", {}))
 
 ## License
 
-This project is licensed under the GNU Affero General Public License v3.0 ([AGPL-3.0](LICENSE)).
+This project is licensed under the Apache License 2.0 ([Apache-2.0](LICENSE)).

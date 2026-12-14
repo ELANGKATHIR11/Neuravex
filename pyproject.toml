@@ -7,14 +7,14 @@ name = "neuravex"
 version = "0.4.0"
 description = "Neuravex: Hardened native edge perception & computer vision runtime engine"
 readme = "README.md"
-license = {text = "AGPL-3.0"}
+license = {text = "Apache-2.0"}
 requires-python = ">=3.8"
 authors = [
     {name = "ELANGKATHIR11"},
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: GNU Affero General Public License v3 (AGPLv3)",
+    "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Scientific/Engineering :: Image Recognition",
@@ -46,9 +46,11 @@ neuravex = "neuravex.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["neuravex*"]
+include = ["neuravex", "neuravex.*"]
+exclude = ["neuravex_spatial3d*", "ml_neuravex*", "tests*", "tools*", "benchmarks*", "benchmark_runs*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = "-v --tb=short"
+asyncio_default_fixture_loop_scope = "function"

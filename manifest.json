@@ -56,5 +56,5 @@
     "gate_9_efficiency_metrics_telemetry": "PASSED",
     "gate_10_baseline_separation_compliance": "PASSED"
   },
-  "license": "GNU Affero General Public License v3.0 (AGPL-3.0)"
+  "license": "Apache License 2.0 (Apache-2.0)"
 }
